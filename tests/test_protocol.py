@@ -1,13 +1,19 @@
 from chyls.protocol import (
     DIAGNOSTIC_SEVERITY_WARNING,
+    POSITION_ENCODING_UTF8,
     TEXT_DOCUMENT_SYNC_INCREMENTAL,
     completion_options,
     diagnostic,
     position,
+    position_encoding_capability,
     publish_diagnostics,
     range,
     text_document_sync,
 )
+
+
+def test_position_encoding_capability_helper():
+    assert position_encoding_capability(POSITION_ENCODING_UTF8) == {"positionEncoding": "utf-8"}
 
 
 def test_position_and_range_helpers():
