@@ -1,11 +1,15 @@
 import pytest
 
 from chyls.workspace import (
+    POSITION_ENCODING_UTF8,
+    POSITION_ENCODING_UTF16,
+    POSITION_ENCODING_UTF32,
     apply_text_change,
     apply_text_changes,
     change_document,
     close_document,
     document,
+    encoded_length,
     get_document,
     offset_to_position,
     open_document,
@@ -66,7 +70,7 @@ def test_full_document_change_replaces_all_text():
     assert apply_text_changes("old", [{"text": "new"}]) == "new"
 
 
-def test_position_offset_round_trip_for_python_string_indices():
+def test_position_offset_round_trip_for_ascii_text():
     text = "ab\ncd\nef"
     position = {"line": 1, "character": 1}
 
@@ -74,6 +78,37 @@ def test_position_offset_round_trip_for_python_string_indices():
 
     assert offset == 4
     assert offset_to_position(text, offset) == position
+
+
+def test_position_encoding_helpers_support_utf16_utf8_and_utf32():
+    text = "a😀b"
+
+    assert encoded_length(text, POSITION_ENCODING_UTF16) == 4
+    assert encoded_length(text, POSITION_ENCODING_UTF8) == 6
+    assert encoded_length(text, POSITION_ENCODING_UTF32) == 3
+    assert position_to_offset(text, {"line": 0, "character": 3}, POSITION_ENCODING_UTF16) == 2
+    assert position_to_offset(text, {"line": 0, "character": 5}, POSITION_ENCODING_UTF8) == 2
+    assert position_to_offset(text, {"line": 0, "character": 2}, POSITION_ENCODING_UTF32) == 2
+    assert offset_to_position(text, 2, POSITION_ENCODING_UTF16) == {"line": 0, "character": 3}
+    assert offset_to_position(text, 2, POSITION_ENCODING_UTF8) == {"line": 0, "character": 5}
+    assert offset_to_position(text, 2, POSITION_ENCODING_UTF32) == {"line": 0, "character": 2}
+
+
+def test_apply_text_change_uses_negotiated_position_encoding():
+    assert (
+        apply_text_change(
+            "a😀b",
+            {
+                "range": {
+                    "start": {"line": 0, "character": 1},
+                    "end": {"line": 0, "character": 3},
+                },
+                "text": "!",
+            },
+            POSITION_ENCODING_UTF16,
+        )
+        == "a!b"
+    )
 
 
 def test_apply_text_change_clamps_out_of_range_positions():

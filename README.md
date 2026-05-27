@@ -41,9 +41,10 @@ Features
 - Request, notification, command, and batch dispatch
 - Handler effects for replacement state plus outbound notifications
 - JSON-RPC helpers and LSP `Content-Length` stdio framing
-- Generic text-document workspace state helpers
-- Protocol convenience helpers for positions, ranges, diagnostics, messages, and
-  common capabilities
+- Generic text-document workspace state helpers with UTF-8/UTF-16/UTF-32
+  position conversion
+- Protocol convenience helpers for positions, ranges, diagnostics, messages,
+  position encoding, and common capabilities
 - Root `examples/` with runnable smoke demos
 
 Development

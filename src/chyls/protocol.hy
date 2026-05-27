@@ -20,6 +20,14 @@ common shapes without forcing a generated type layer on framework users.
 (setv DIAGNOSTIC-SEVERITY-INFORMATION 3)
 (setv DIAGNOSTIC-SEVERITY-HINT 4)
 
+(setv POSITION-ENCODING-UTF8 "utf-8")
+(setv POSITION-ENCODING-UTF16 "utf-16")
+(setv POSITION-ENCODING-UTF32 "utf-32")
+
+(defn position-encoding-capability [[encoding POSITION-ENCODING-UTF16]]
+  "Build the server capability fragment for negotiated position encoding."
+  {"positionEncoding" encoding})
+
 (defn position [line character]
   "Build an LSP Position map."
   {"line" line "character" character})
