@@ -1,6 +1,8 @@
 """Data-oriented LSP server generation and JSON-RPC dispatch."""
 
-(import chyls.jsonrpc [response error-response METHOD-NOT-FOUND INVALID-REQUEST INTERNAL-ERROR])
+(import json)
+(import chyls.jsonrpc [response error-response PARSE-ERROR METHOD-NOT-FOUND INVALID-REQUEST INTERNAL-ERROR])
+(import chyls.spec [assert-valid-registry])
 
 (setv MISSING (object))
 
@@ -17,7 +19,7 @@
 
 (defn _command-capabilities [commands]
   (if commands
-      {"executeCommandProvider" {"commands" (list (.keys commands))}}
+      {"executeCommandProvider" {"commands" (list (sorted (.keys commands)))}}
       {}))
 
 (defn _index-registry [registry]
@@ -28,32 +30,32 @@
     (setv kind (.get spec "kind"))
     (cond
       (= kind "command")
-        (do
-          (setv name (get spec "command"))
-          (when (in name commands)
-            (raise (ValueError (.format "duplicate command spec: {}" name))))
-          (setv (get commands name) spec))
+        (setv (get commands (get spec "command")) spec)
       (in kind ["request" "notification"])
         (do
-          (setv method (get spec "method"))
-          (when (in method features)
-            (raise (ValueError (.format "duplicate feature spec: {}" method))))
-          (setv (get features method) spec)
+          (setv (get features (get spec "method")) spec)
           (setv capabilities (merge-maps capabilities (.get spec "capability" {}))))
       True
         (raise (ValueError (.format "unknown spec kind: {!r}" kind)))))
   [features commands (merge-maps capabilities (_command-capabilities commands))])
 
-(defn make-server [name version registry handlers [state None] [capabilities None]]
-  "Generate a runtime server map from registry data and handler functions."
+(defn make-server [name version registry handlers [state None] [capabilities None] [metadata None] [strict-handlers True]]
+  "Generate a runtime server map from registry data and handler functions.
+
+The returned value is a plain dictionary. Runtime state is also a dictionary and
+is replaced immutably by handlers that return `effect` values.
+  "
+  (setv handler-map (or handlers {}))
+  (assert-valid-registry registry handler-map strict-handlers)
   (setv [features commands registry-capabilities] (_index-registry registry))
   {"chyls/type" "server"
    "name" (str name)
    "version" (str version)
+   "metadata" (or metadata {})
    "registry" (tuple registry)
    "features" features
    "commands" commands
-   "handlers" handlers
+   "handlers" handler-map
    "state" (if (is state None) {} state)
    "capabilities" (merge-maps (or capabilities {}) registry-capabilities)})
 
@@ -62,6 +64,18 @@
   (setv out (dict server))
   (setv (get out "state") state)
   out)
+
+(defn update-state [server updates]
+  "Return a server whose state is merged with `updates`."
+  (with-state server (merge-maps (get server "state") updates)))
+
+(defn _update-lifecycle [server updates]
+  (setv state (dict (get server "state")))
+  (setv lifecycle (dict (.get state "lifecycle" {})))
+  (for [[key value] (.items updates)]
+    (setv (get lifecycle key) value))
+  (setv (get state "lifecycle") lifecycle)
+  (with-state server state))
 
 (defn effect [[result None] [state MISSING] [notifications None]]
   "Wrap a handler result with optional state replacement and notifications."
@@ -81,20 +95,22 @@ returned mapping keeps the original registry key while looking up both forms.
   (setv out {})
   (for [spec registry]
     (setv name (get spec "handler"))
-    (setv value MISSING)
-    (if (isinstance namespace dict)
-        (do
-          (when (in name namespace)
-            (setv value (get namespace name)))
-          (when (and (is value MISSING) (in (.replace name "-" "_") namespace))
-            (setv value (get namespace (.replace name "-" "_")))))
-        (do
-          (when (hasattr namespace name)
-            (setv value (getattr namespace name)))
-          (when (and (is value MISSING) (hasattr namespace (.replace name "-" "_")))
-            (setv value (getattr namespace (.replace name "-" "_"))))))
-    (when (is-not value MISSING)
-      (setv (get out name) value)))
+    (when (not (callable name))
+      (setv value MISSING)
+      (setv python-name (.replace name "-" "_"))
+      (if (isinstance namespace dict)
+          (do
+            (when (in name namespace)
+              (setv value (get namespace name)))
+            (when (and (is value MISSING) (in python-name namespace))
+              (setv value (get namespace python-name))))
+          (do
+            (when (hasattr namespace name)
+              (setv value (getattr namespace name)))
+            (when (and (is value MISSING) (hasattr namespace python-name))
+              (setv value (getattr namespace python-name)))))
+      (when (is-not value MISSING)
+        (setv (get out name) value))))
   out)
 
 (defn _initialize-result [server]
@@ -110,9 +126,9 @@ returned mapping keeps the original registry key while looking up both forms.
     (.append messages message))
   messages)
 
-(defn _error-result [server id has-id code message [data None]]
+(defn _error-result [server id has-id code message [data None] [force False]]
   {"server" server
-   "messages" (if has-id [(error-response id code message data)] [])})
+   "messages" (if (or has-id force) [(error-response id code message data)] [])})
 
 (defn _normalize-output [server value]
   (setv next-server server)
@@ -176,29 +192,53 @@ returned mapping keeps the original registry key while looking up both forms.
         server id has-id INTERNAL-ERROR (str exc)
         {"exception" (getattr (type exc) "__name__")}))))
 
+(defn _handle-initialize [server message has-id]
+  (setv params (or (.get message "params") {}))
+  (setv next-server
+    (_update-lifecycle
+      server
+      {"initializeParams" params
+       "initialized" False
+       "shutdown" False
+       "exiting" False}))
+  {"server" next-server
+   "messages" (_result-messages (.get message "id" None) has-id (_initialize-result next-server) [])})
+
+(defn _handle-initialized [server]
+  {"server" (_update-lifecycle server {"initialized" True}) "messages" []})
+
+(defn _handle-shutdown [server message has-id]
+  (setv next-server (_update-lifecycle server {"shutdown" True}))
+  {"server" next-server
+   "messages" (_result-messages (.get message "id" None) has-id None [])})
+
+(defn _handle-exit [server]
+  {"server" (_update-lifecycle server {"exiting" True}) "messages" []})
+
 (defn dispatch-message [server message]
   "Dispatch one parsed JSON-RPC message against a generated server map.
 
-Returns `{\"server\": next-server, \"messages\": outbound-messages}`.
+Returns a map with `server` and `messages` keys.
   "
   (when (not (isinstance message dict))
     (return {"server" server
              "messages" [(error-response None INVALID-REQUEST "message must be a JSON object")]}))
   (setv has-id (in "id" message))
   (setv id (.get message "id" None))
+  (when (and (in "jsonrpc" message) (!= (get message "jsonrpc") "2.0"))
+    (return (_error-result server id has-id INVALID-REQUEST "jsonrpc must be '2.0'" None True)))
   (setv method (.get message "method"))
   (when (is method None)
-    (return (_error-result server id has-id INVALID-REQUEST "message is missing method")))
+    (return (_error-result server id has-id INVALID-REQUEST "message is missing method" None True)))
   (cond
     (= method "initialize")
-      {"server" server
-       "messages" (_result-messages id has-id (_initialize-result server) [])}
+      (_handle-initialize server message has-id)
     (= method "initialized")
-      {"server" server "messages" []}
+      (_handle-initialized server)
     (= method "shutdown")
-      {"server" server "messages" (_result-messages id has-id None [])}
+      (_handle-shutdown server message has-id)
     (= method "exit")
-      {"server" server "messages" []}
+      (_handle-exit server)
     (= method "workspace/executeCommand")
       (_dispatch-command server message has-id)
     (in method (get server "features"))
@@ -210,6 +250,9 @@ Returns `{\"server\": next-server, \"messages\": outbound-messages}`.
   "Dispatch a single message or a JSON-RPC batch, threading server state."
   (if (isinstance messages list)
       (do
+        (when (= (len messages) 0)
+          (return {"server" server
+                   "messages" [(error-response None INVALID-REQUEST "empty JSON-RPC batch")]}))
         (setv current server)
         (setv outbound [])
         (for [message messages]
@@ -218,3 +261,12 @@ Returns `{\"server\": next-server, \"messages\": outbound-messages}`.
           (.extend outbound (get result "messages")))
         {"server" current "messages" outbound})
       (dispatch-message server messages)))
+
+(defn dispatch-json [server payload]
+  "Parse and dispatch a JSON-RPC payload from bytes or text."
+  (try
+    (setv text (if (isinstance payload bytes) (.decode payload "utf-8") payload))
+    (dispatch server (json.loads text))
+    (except [exc Exception]
+      {"server" server
+       "messages" [(error-response None PARSE-ERROR "parse error" {"exception" (getattr (type exc) "__name__")})]})))

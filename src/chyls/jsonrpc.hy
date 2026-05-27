@@ -1,5 +1,7 @@
 """Small JSON-RPC 2.0 message constructors used by chyls runtimes."""
 
+(import json)
+
 (setv PARSE-ERROR -32700)
 (setv INVALID-REQUEST -32600)
 (setv METHOD-NOT-FOUND -32601)
@@ -30,3 +32,12 @@
   (when (is-not params None)
     (setv (get out "params") params))
   out)
+
+(defn parse-message [payload]
+  "Parse a JSON-RPC payload from bytes or text."
+  (setv text (if (isinstance payload bytes) (.decode payload "utf-8") payload))
+  (json.loads text))
+
+(defn dump-message [message]
+  "Serialize a JSON-RPC message with compact separators."
+  (json.dumps message :separators ["," ":"]))

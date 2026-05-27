@@ -1,15 +1,17 @@
 [project]
 name = "chyls"
-version = "0.1.0"
-description = "Composable Hy language server generation framework"
+version = "1.0.0"
+description = "Composable Hy Language Server Protocol engine generation framework"
 readme = "README.md"
 authors = [
     { name = "Raj", email = "rajp152k@gmail.com" }
 ]
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 keywords = ["hy", "hylang", "lsp", "language-server", "json-rpc"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Programming Language :: Lisp",
@@ -22,8 +24,12 @@ dependencies = [
     "hyrule>=1.0.1",
 ]
 
+[project.urls]
+Repository = "https://github.com/rajp152k/chyls"
+Issues = "https://github.com/rajp152k/chyls/issues"
+
 [project.scripts]
-chyls = "chyls:main"
+chyls = "chyls.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.6,<0.12.0"]

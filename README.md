@@ -4,46 +4,72 @@ chyls: composable hy language server
 A macro-driven generation framework for building modular, highly 
 composable Language Server Protocol engines.
 
-Why this should exist
---------------------
+chyls is an independent, generic LSP engine-generation framework. It is not a
+HyGround adapter and it does not assume any particular programming language,
+parser, editor, or analysis backend. You provide protocol specs, handlers, and
+state transitions; chyls provides the data model, dispatch engine, JSON-RPC/LSP
+framing, and Hy macro authoring layer.
 
-Yes: a Hy-native LSP generation framework is worth building if the goal is to
-make language-server surfaces declarative, inspectable, and reusable. pygls is a
-strong Python runtime, but Hy gives us macros and homoiconic data structures for
-expressing protocol capabilities as data first, then generating runtime wiring
-from that data.
+Why chyls
+---------
 
-chyls is designed around data-oriented programming:
+pygls is an excellent Python LSP framework. chyls explores a different center of
+gravity: language servers as composable data first, with Hy macros as a concise
+way to generate that data.
 
-- LSP features are plain maps, not hidden decorator side effects.
-- Registries are composable values that can be merged, inspected, tested, and
-  transformed before runtime.
-- Runtime dispatch consumes normalized data and emits JSON-RPC messages.
-- Macros provide a concise Hy authoring interface without sacrificing the data
-  model underneath.
+Design principles:
 
-Status
-------
+- **Data first**: features, commands, capabilities, diagnostics, and server state
+  are plain dictionaries/tuples.
+- **Composable**: registries can be combined, validated, inspected, transformed,
+  and tested before serving.
+- **Runtime-light**: JSON-RPC dispatch and stdio framing are small, explicit, and
+  transport-independent.
+- **Hy-native authoring**: macros give ergonomic LSP declarations while keeping
+  runtime behavior visible and testable.
+- **Language agnostic**: handlers can wrap any analyzer, parser, indexer, or
+  compiler pipeline.
 
-Early bootstrap. The current implementation is intentionally small: it provides
-spec constructors, Hy registry macros, a minimal in-process JSON-RPC dispatcher,
-command dispatch, capability composition, and stdio frame helpers.
+Features
+--------
 
-Installation for development
-----------------------------
+- Hy registry macros: `defregistry`, `on-request`, `on-notification`,
+  `on-command`
+- Plain-data constructors and registry validation
+- Capability composition, including `workspace/executeCommand`
+- Built-in `initialize`, `initialized`, `shutdown`, and `exit` lifecycle handling
+- Request, notification, command, and batch dispatch
+- Handler effects for replacement state plus outbound notifications
+- JSON-RPC helpers and LSP `Content-Length` stdio framing
+- Generic text-document workspace state helpers
+- Protocol convenience helpers for positions, ranges, diagnostics, messages, and
+  common capabilities
+- Root `examples/` with runnable smoke demos
+
+Development
+-----------
 
 Use `uv` for all Python dependency management:
 
 ```sh
 uv sync --dev
 uv run pytest
+uv build
 ```
 
-Tiny example
-------------
+CLI checks:
+
+```sh
+uv run chyls --version
+uv run chyls doctor
+```
+
+Minimal Hy server
+-----------------
 
 ```hy
 (require chyls.spec [defregistry on-request on-command])
+(import chyls.server [handlers-from-namespace make-server])
 
 (defn hover [event]
   {"contents" {"kind" "markdown" "value" "Hello from chyls"}})
@@ -54,35 +80,62 @@ Tiny example
 (defregistry REGISTRY
   (on-request "textDocument/hover" hover
     :capability {"hoverProvider" True})
-  (on-command "example.ping" ping
-    :doc "Return a small health-check payload."))
+  (on-command "example.ping" ping))
+
+(defn make-example-server []
+  (make-server
+    "example"
+    "1.0.0"
+    REGISTRY
+    (handlers-from-namespace (globals) REGISTRY)))
 ```
 
-Python embedding:
+Embedding from Python
+---------------------
 
 ```python
-from chyls.examples import echo
-from chyls.server import dispatch_message, handlers_from_namespace, make_server
+from chyls import spec
+from chyls.server import dispatch_message, make_server
 
-server = make_server(
-    "example",
-    "0.1.0",
-    echo.REGISTRY,
-    handlers_from_namespace(echo, echo.REGISTRY),
+
+def hover(event):
+    return {"contents": {"kind": "markdown", "value": "Hello from Python"}}
+
+
+registry = spec.registry(
+    spec.request("textDocument/hover", "hover", capability={"hoverProvider": True})
 )
-out = dispatch_message(server, {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+server = make_server("example", "1.0.0", registry, {"hover": hover})
+result = dispatch_message(server, {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
 ```
 
-HyGround migration path
------------------------
+Examples
+--------
 
-HyGround can migrate from a pygls-facing DSL to chyls in layers:
+```sh
+uv run hy examples/echo_server.hy --smoke
+uv run hy examples/todo_diagnostics.hy --smoke
+```
 
-1. Keep HyGround's analysis/indexing modules unchanged.
-2. Port the `lsp_specs.hy` registry to chyls registry data.
-3. Adapt handlers to consume chyls event maps.
-4. Replace pygls registration with chyls stdio/runtime dispatch.
-5. Add end-to-end JSON-RPC tests that mirror the existing HyGround pygls tests.
+- `examples/echo_server.hy` shows hover, completion, command registration, and
+  stdio serving.
+- `examples/todo_diagnostics.hy` shows document synchronization, state effects,
+  and diagnostic publication.
 
-The intended mature endpoint is a framework where language servers are generated
-from composable Hy registries plus explicit runtime state transitions.
+Package layout
+--------------
+
+- `chyls.spec` — registry constructors, composition, validation, and macros
+- `chyls.server` — generated server maps, lifecycle, effects, and dispatch
+- `chyls.jsonrpc` — JSON-RPC message constructors and parse/dump helpers
+- `chyls.stdio` — LSP framing and stdio serve loop
+- `chyls.workspace` — generic text-document state helpers
+- `chyls.protocol` — small LSP data helpers
+- `chyls.cli` — development CLI
+
+Version target
+--------------
+
+The repository is being shaped as a v1.0 foundation for generic LSP engine
+generation. Future integrations, including HyGround, should depend on this
+public surface rather than embedding project-specific assumptions in chyls.
